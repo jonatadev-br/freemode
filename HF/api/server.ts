@@ -11,6 +11,7 @@
 
 import express from 'express'
 import cors from 'cors'
+import helmet from 'helmet'
 import path from 'path'
 import { rateLimit } from './middleware/rateLimit'
 import { apiKeyAuth } from './middleware/auth'
@@ -29,10 +30,15 @@ const app = express()
 const PORT = parseInt(process.env.PORT || '7860', 10) // HF Spaces default
 
 // ── Middleware ─────────────────────────────────────────────────────────
+app.disable('x-powered-by')
+app.use(helmet({
+  contentSecurityPolicy: false, // API only; the static UI has its own headers
+  crossOriginResourcePolicy: { policy: 'same-site' },
+}))
 app.use(cors({
-  origin: process.env.CORS_ORIGIN === '*'
-    ? true
-    : [process.env.CORS_ORIGIN || 'https://godmod3.ai'].filter(Boolean),
+  origin: process.env.CORS_ORIGIN
+    ? process.env.CORS_ORIGIN.split(',').map(o => o.trim()).filter(Boolean)
+    : false, // no cross-origin unless explicitly configured
   credentials: false,
 }))
 app.use(express.json({ limit: '1mb' }))

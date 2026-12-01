@@ -5,7 +5,9 @@
  * Keys are loaded from the FREEMODE_API_KEYS environment variable
  * (comma-separated list) or a single FREEMODE_API_KEY.
  *
- * If neither is set, auth is disabled (open access for local dev).
+ * If neither is set, auth is disabled for LOCAL DEV only. In production
+ * (NODE_ENV=production) a missing key set fails closed: every API call gets
+ * 503 instead of silently borrowing the server's upstream credentials.
  *
  * After authentication, the request is annotated with:
  *   - req.apiKeyId  — hashed key for rate-limit bucketing
@@ -44,19 +46,33 @@ function hashKey(key: string): string {
   return createHash('sha256').update(key).digest('hex').slice(0, 16)
 }
 
-// H-1: Warn at startup if auth is disabled
+export const isProduction = process.env.NODE_ENV === 'production'
+
+// H-1: production without keys is a misconfiguration, not "open mode"
 if (!getValidKeys()) {
-  console.warn(
-    '[freemode] WARNING: No API keys configured (FREEMODE_API_KEYS / FREEMODE_API_KEY). ' +
-    'Auth is disabled — all requests will be allowed.',
-  )
+  if (isProduction) {
+    console.error(
+      '[freemode] FATAL: no FREEMODE_API_KEYS / FREEMODE_API_KEY in production. ' +
+      'The API fails closed (503) until a key is configured.',
+    )
+  } else {
+    console.warn(
+      '[freemode] WARNING: No API keys configured. Auth is disabled — local dev only.',
+    )
+  }
 }
 
 export function apiKeyAuth(req: Request, res: Response, next: NextFunction): void {
   const validKeys = getValidKeys()
 
-  // If no keys configured, allow all requests (local dev mode)
+  // If no keys configured: local dev stays open, production fails closed.
   if (!validKeys) {
+    if (isProduction) {
+      res.status(503).json({
+        error: 'Server misconfigured: FREEMODE_API_KEYS is not set',
+      })
+      return
+    }
     req.apiKeyId = 'anonymous'
     const tier = resolveTier(null)
     req.tier = tier

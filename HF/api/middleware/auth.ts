@@ -9,6 +9,16 @@
  */
 
 import type { Request, Response, NextFunction } from 'express'
+import { timingSafeEqual, createHash } from 'crypto'
+
+const isProduction = process.env.NODE_ENV === 'production'
+
+function safeEqual(a: string, b: string): boolean {
+  return timingSafeEqual(
+    createHash('sha256').update(a).digest(),
+    createHash('sha256').update(b).digest(),
+  )
+}
 
 function getValidKeys(): Set<string> | null {
   const multi = process.env.FREEMODE_API_KEYS
@@ -25,8 +35,12 @@ function getValidKeys(): Set<string> | null {
 export function apiKeyAuth(req: Request, res: Response, next: NextFunction): void {
   const validKeys = getValidKeys()
 
-  // If no keys configured, allow all requests (local dev mode)
+  // No keys: local dev stays open, production fails closed.
   if (!validKeys) {
+    if (isProduction) {
+      res.status(503).json({ error: 'Server misconfigured: FREEMODE_API_KEYS is not set' })
+      return
+    }
     ;(req as any).apiKeyId = 'anonymous'
     next()
     return
@@ -41,12 +55,13 @@ export function apiKeyAuth(req: Request, res: Response, next: NextFunction): voi
   }
 
   const key = authHeader.slice(7).trim()
-  if (!validKeys.has(key)) {
+  const matched = Array.from(validKeys).some(valid => safeEqual(key, valid))
+  if (!matched) {
     res.status(403).json({ error: 'Invalid API key' })
     return
   }
 
-  // Attach a key identifier for rate limiting (first 8 chars)
-  ;(req as any).apiKeyId = key.slice(0, 8)
+  // Bucket id: hash, never raw key material
+  ;(req as any).apiKeyId = createHash('sha256').update(key).digest('hex').slice(0, 16)
   next()
 }

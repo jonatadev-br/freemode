@@ -34,6 +34,7 @@ interface Env {
   HF_DATASET_BRANCH?: string
   TELEMETRY_KV?: KVNamespace
   TELEMETRY_FLUSH_SECRET?: string
+  TELEMETRY_ALLOWED_ORIGINS?: string
 }
 
 interface TelemetryEvent {
@@ -49,11 +50,27 @@ interface TelemetryPayload {
 
 const HF_API = 'https://huggingface.co/api'
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
-  'Access-Control-Max-Age': '86400',
+// Same-origin only: the browser app posts telemetry from the page that served
+// it, so the Origin host must match the request Host (or the explicit allowlist).
+function corsHeaders(requestUrlHost: string, origin: string | null): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': origin && isAllowedOrigin(origin, requestUrlHost) ? origin : requestUrlHost,
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Vary': 'Origin',
+    'Access-Control-Max-Age': '86400',
+  }
+}
+
+function isAllowedOrigin(origin: string, requestHost: string, extra?: string): boolean {
+  try {
+    const originHost = new URL(origin).host
+    if (originHost === requestHost) return true
+    if (!extra) return false
+    return extra.split(',').map(o => o.trim()).filter(Boolean).includes(originHost)
+  } catch {
+    return false
+  }
 }
 
 // ── Size & batching limits ──────────────────────────────────────────
@@ -146,8 +163,9 @@ function validateEvent(event: unknown): event is TelemetryEvent {
 }
 
 // Handle CORS preflight
-export const onRequestOptions: PagesFunction<Env> = async () => {
-  return new Response(null, { status: 204, headers: CORS_HEADERS })
+export const onRequestOptions: PagesFunction<Env> = async (context) => {
+  const { request } = context
+  return new Response(null, { status: 204, headers: corsHeaders(new URL(request.url).host, request.headers.get('Origin')) })
 }
 
 // GET ?flush=force — authenticated cron trigger for guaranteed flush.
@@ -156,7 +174,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   const url = new URL(request.url)
 
   if (url.searchParams.get('flush') !== 'force') {
-    return new Response(null, { status: 204, headers: CORS_HEADERS })
+    return new Response(null, { status: 204, headers: corsHeaders(new URL(request.url).host, request.headers.get('Origin')) })
   }
 
   if (!env.TELEMETRY_FLUSH_SECRET) {
@@ -180,6 +198,16 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
 // Main handler
 export const onRequestPost: PagesFunction<Env> = async (context) => {
   const { request, env } = context
+
+  // ── Origin gate: telemetry must come from our own page ────────────
+  const origin = request.headers.get('Origin')
+  const requestHost = new URL(request.url).host
+  if (origin && !isAllowedOrigin(origin, requestHost, env.TELEMETRY_ALLOWED_ORIGINS)) {
+    return new Response(JSON.stringify({ error: 'Origin not allowed' }), {
+      status: 403,
+      headers: { 'Content-Type': 'application/json', 'Vary': 'Origin' },
+    })
+  }
 
   // ── Early size rejection (before reading body into memory) ────────
   const contentLength = parseInt(request.headers.get('Content-Length') || '', 10)
@@ -571,7 +599,7 @@ function jsonResponse(data: unknown, status: number): Response {
     status,
     headers: {
       'Content-Type': 'application/json',
-      ...CORS_HEADERS,
+      'Vary': 'Origin',
     },
   })
 }
